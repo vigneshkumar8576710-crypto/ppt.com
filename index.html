@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Contact Sync to Google Sheets</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+    button { padding: 0.6rem 1.1rem; font-size: 1rem; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1.5rem; }
+    th, td { border: 1px solid #ccc; padding: 0.5rem; text-align: left; }
+    #status { margin-top: 0.75rem; color: #333; }
+  </style>
+</head>
+<body>
+  <h1>Share & Save Contacts</h1>
+  <p>Select contacts to save them to Google Sheets, download a CSV copy, and view saved entries below.</p>
+  <button id="pickBtn" type="button">Select Contacts</button>
+  <div id="status"></div>
+
+  <table id="contactsTable" hidden>
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Phone</th>
+        <th>Email</th>
+      </tr>
+    </thead>
+    <tbody id="contactsBody"></tbody>
+  </table>
+
+  <script>
+    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxkKCfly-khrHhck6dzlh9cbjob6p-wxWcOQ2hwWbPM69mofDfav5-r61PenIRSTk9hCA/exec';
+
+    const pickBtn = document.getElementById('pickBtn');
+    const statusEl = document.getElementById('status');
+    const tableEl = document.getElementById('contactsTable');
+    const tbodyEl = document.getElementById('contactsBody');
+
+    function escapeCsv(value) {
+      return `"${String(value ?? '').replace(/"/g, '""')}"`;
+    }
+
+    function buildCsv(rows) {
+      const header = ['Name', 'Phone', 'Email'].map(escapeCsv).join(',');
+      const lines = rows.map((r) => [r.name, r.phone, r.email].map(escapeCsv).join(','));
+      return [header, ...lines].join('\n');
+    }
+
+    function downloadCsv(csvText, filename = 'contacts.csv') {
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function renderContacts(rows) {
+      tbodyEl.innerHTML = '';
+      for (const row of rows) {
+        const tr = document.createElement('tr');
+        const nameTd = document.createElement('td');
+        const phoneTd = document.createElement('td');
+        const emailTd = document.createElement('td');
+        nameTd.textContent = row.name;
+        phoneTd.textContent = row.phone;
+        emailTd.textContent = row.email;
+        tr.append(nameTd, phoneTd, emailTd);
+        tbodyEl.appendChild(tr);
+      }
+      tableEl.hidden = rows.length === 0;
+    }
+
+    async function loadSavedContacts() {
+      try {
+        statusEl.textContent = 'Loading saved contacts...';
+        const res = await fetch(SCRIPT_URL);
+        const data = await res.json();
+        if (Array.isArray(data.contacts)) {
+          renderContacts(data.contacts);
+          statusEl.textContent = data.contacts.length > 0
+            ? `Loaded ${data.contacts.length} saved contact(s).`
+            : 'Ready. Click "Select Contacts" to add entries.';
+        }
+      } catch (err) {
+        statusEl.textContent = `Could not load saved contacts: ${err.message}`;
+      }
+    }
+
+    pickBtn.addEventListener('click', async () => {
+      if (!('contacts' in navigator) || typeof navigator.contacts.select !== 'function') {
+        statusEl.textContent = 'Contact Picker API is not supported on this browser/device. Try Chrome on Android over HTTPS.';
+        return;
+      }
+
+      try {
+        const selected = await navigator.contacts.select(['name', 'tel', 'email'], { multiple: true });
+        if (!selected || selected.length === 0) {
+          statusEl.textContent = 'No contacts were selected.';
+          return;
+        }
+
+        const normalized = selected.map((c) => ({
+          name: Array.isArray(c.name) ? c.name.join(', ') : (c.name || ''),
+          phone: Array.isArray(c.tel) ? c.tel.join(', ') : (c.tel || ''),
+          email: Array.isArray(c.email) ? c.email.join(', ') : (c.email || '')
+        }));
+
+        downloadCsv(buildCsv(normalized));
+        statusEl.textContent = 'Saving contacts to Google Sheets...';
+
+        const res = await fetch(SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ contacts: normalized })
+        });
+
+        const result = await res.json();
+        if (result.status !== 'ok') {
+          throw new Error(result.message || 'Apps Script error');
+        }
+
+        await loadSavedContacts();
+        statusEl.textContent = `Saved ${normalized.length} contact(s) to Google Sheets and updated Drive CSV backup.`;
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+      }
+    });
+
+    loadSavedContacts();
+  </script>
+</body>
+</html>
